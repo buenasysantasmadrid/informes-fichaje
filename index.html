@@ -1883,10 +1883,11 @@ function jumpToDate(empKey){var inputId=empKey==='_emp'?'emp-date-jump':'adm-dat
 function buildFilasTurnos(emp,fecha,regs,isEmp,solsRef){
   var turnos=emparejarTurnos(regs,fecha);
   if(!turnos.length)return'<p style="font-size:.7rem;color:var(--ink3)">Sin registros.</p>';
-  var turnosAsc=turnos.slice().reverse();
+  // En el orden del día: Turno 1 = el primero (mediodía), Turno 2 = el siguiente…
+  var turnosAsc=turnos.slice();
   var out='';
   for(var i=0;i<turnosAsc.length;i++){
-    var turno=turnosAsc[i];var turnoIdx=turnos.length-1-i;
+    var turno=turnosAsc[i];var turnoIdx=i;
     var tipoErr=turnoTipoError(turno);var isErr=tipoErr!==null;
     var tMins=calcTurnoMins(turno);
     var fechaRealE=turno.entrada?(turno.entrada.fechaReal||fecha):fecha;
