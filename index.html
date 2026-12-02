@@ -1556,10 +1556,12 @@ function construirDmap(fichajes){
       dmap[fechaE].push({tipo:'ENTRADA',hora:reg.hora,fechaReal:reg.fecha,errorNoche:false});
       var absEntrada=absSecs(reg.fecha,reg.hora);
 
-      // Buscar la siguiente SALIDA sin límite de días — siempre van en pareja entrada→salida
-      // No paramos al encontrar otra ENTRADA: la salida puede llegar días después
+      // Buscar la siguiente SALIDA (puede ser de otro día: turnos de noche).
+      // Si antes llega otra ENTRADA, esta se queda SIN SALIDA: cada turno se abre
+      // y se cierra, y la salida de hoy nunca cierra una entrada olvidada de ayer.
       for(var j=i+1;j<todos.length;j++){
         if(usada[j])continue;
+        if(todos[j].tipo==='ENTRADA')break;
         if(todos[j].tipo==='SALIDA'){
           var absSalida=absSecs(todos[j].fecha,todos[j].hora);
           if(absSalida>=absEntrada){
