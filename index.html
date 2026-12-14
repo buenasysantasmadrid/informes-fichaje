@@ -902,15 +902,17 @@ async function comprobarSecuencia(emp, cambios, filasPrueba){
   if(noEsta)return 'No se puede: ya no existe la '+secTxt_({fecha:noEsta.fecha,tipo:noEsta.tipo,hora:secHora_(noEsta.hora)})+' (puede que otra solicitud ya la haya cambiado). Mira los fichajes de nuevo.';
   despues=despues.filter(function(f){return!f.borrado;});
   var clave=function(p){return p[0].fecha+p[0].hora+p[0].tipo+'|'+p[1].fecha+p[1].hora+p[1].tipo;};
+  // Ningún fallo nuevo: ni ENTRADA sin SALIDA, ni SALIDA sin ENTRADA, ni un turno
+  // que se pise con otro (pisarse deja dos ENTRADAS o dos SALIDAS seguidas)
   var fallosAntes=secFallos_(antes),fallosDespues=secFallos_(despues);
-  if(fallosDespues.length<=fallosAntes.length)return null;
   var viejos={};fallosAntes.forEach(function(p){viejos[clave(p)]=1;});
   var nuevos=fallosDespues.filter(function(p){return!viejos[clave(p)];});
-  var p=nuevos[0]||fallosDespues[0];
+  if(!nuevos.length)return null;
+  var p=nuevos[0];
   var detalle=p[0].tipo==='ENTRADA'
     ?'la '+secTxt_(p[0])+' quedaría sin SALIDA (después viene otra ENTRADA, '+p[1].fecha.slice(8,10)+'/'+p[1].fecha.slice(5,7)+' '+p[1].hora+')'
     :'quedarían dos SALIDAS seguidas: '+secTxt_(p[0])+' y '+secTxt_(p[1]);
-  return 'No se puede: '+detalle+'. Cada ENTRADA tiene que tener su SALIDA. Revisa qué fichaje hay que cambiar.';
+  return 'No se puede: '+detalle+'. Cada ENTRADA tiene que tener su SALIDA. Tampoco puede pisarse con otro turno. Revisa qué fichaje hay que cambiar.';
 }
 // Lo que cambia una solicitud, en el formato de comprobarSecuencia
 function cambiosDeSolicitud(s){
