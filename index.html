@@ -848,6 +848,91 @@ function supaPost(table, data) { return supaFetch(table, {method:'POST', body:JS
 function supaPatch(table, filter, data) { return supaFetch(table+'?'+filter, {method:'PATCH', body:JSON.stringify(data), prefer:'return=minimal'}); }
 function supaDelete(table, filter) { return supaFetch(table+'?'+filter, {method:'DELETE', prefer:'return=minimal'}); }
 
+// ── ENTRADA / SALIDA SIEMPRE ALTERNADAS (14/12/2026, Luciana) ────────────────
+// Nunca puede quedar una ENTRADA sin su SALIDA ni una SALIDA sin su ENTRADA.
+// Antes de guardar una solicitud, aprobarla o añadir un fichaje, se mira en
+// Supabase cómo quedarían los fichajes de esos días (3 días antes y después)
+// y, si el cambio deja dos ENTRADAS o dos SALIDAS seguidas que antes no
+// estaban, no se hace. (Caso Jennifer 12/12: se movió a las 17:15 la SALIDA
+// de las 11:29, que era la que cerraba la noche del 11/12.)
+function secMin_(h){var p=String(h||'').split(':');if(p.length<2)return null;var a=parseInt(p[0],10),b=parseInt(p[1],10);return(isNaN(a)||isNaN(b))?null:a*60+b;}
+function secIso_(s){if(!s)return null;var m=String(s).match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);if(m)return m[3]+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0');if(/^\d{4}-\d{2}-\d{2}/.test(s))return String(s).slice(0,10);return null;}
+function secHora_(h){if(!h||h==='—')return null;var m=secMin_(h);return m===null?null:String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');}
+function secMasDias_(iso,n){var p=iso.split('-').map(Number);var d=new Date(Date.UTC(p[0],p[1]-1,p[2]+n));return d.toISOString().slice(0,10);}
+function secTxt_(f){var p=f.fecha.split('-');return f.tipo+' del '+p[2]+'/'+p[1]+' a las '+f.hora;}
+// Ordena (fecha, hora) y, si dos fichajes tienen el mismo minuto, pone primero
+// el que sigue la alternancia. Devuelve los fallos: pares seguidos del mismo tipo.
+function secFallos_(lista){
+  var l=lista.filter(function(f){return f.fecha&&f.min!==null;}).slice();
+  l.sort(function(a,b){return a.fecha<b.fecha?-1:a.fecha>b.fecha?1:a.min-b.min;});
+  var orden=[],i=0;
+  while(i<l.length){
+    var g=[l[i]],j=i+1;
+    while(j<l.length&&l[j].fecha===l[i].fecha&&l[j].min===l[i].min){g.push(l[j]);j++;}
+    while(g.length){
+      var prev=orden.length?orden[orden.length-1].tipo:null;
+      var k=g.findIndex(function(f){return f.tipo!==prev;});if(k<0)k=0;
+      orden.push(g.splice(k,1)[0]);
+    }
+    i=j;
+  }
+  var fallos=[];
+  for(var n=1;n<orden.length;n++){if(orden[n].tipo===orden[n-1].tipo)fallos.push([orden[n-1],orden[n]]);}
+  return fallos;
+}
+// cambios: [{quitar:{fecha,tipo,hora}}, {poner:{fecha,tipo,hora}}, {mover:{fecha,tipo,hora}, a:{fecha,hora}}]
+// Devuelve null si se puede, o el texto del error.
+async function comprobarSecuencia(emp, cambios, filasPrueba){
+  var fechas=[];
+  cambios.forEach(function(c){[c.quitar,c.poner,c.mover,c.a].forEach(function(x){if(x&&x.fecha)fechas.push(x.fecha);});});
+  if(!fechas.length)return null;
+  fechas.sort();
+  var desde=secMasDias_(fechas[0],-3),hasta=secMasDias_(fechas[fechas.length-1],3);
+  var rows=filasPrueba||await supaGet('fichajes',{'select':'fecha,tipo,hora','empleado_nombre':'eq.'+emp,'and':'(fecha.gte.'+desde+',fecha.lte.'+hasta+')','order':'fecha.asc,hora.asc'});
+  var antes=(rows||[]).map(function(r){return{fecha:r.fecha,tipo:String(r.tipo).toUpperCase(),hora:secHora_(r.hora),min:secMin_(r.hora)};});
+  var despues=antes.map(function(f){return Object.assign({},f);});
+  function buscar(x){var h=secHora_(x.hora);for(var i=0;i<despues.length;i++){var f=despues[i];if(!f.borrado&&f.fecha===x.fecha&&f.tipo===x.tipo&&f.hora===h)return f;}return null;}
+  var noEsta=null;
+  cambios.forEach(function(c){
+    if(c.quitar){var f=buscar(c.quitar);if(f)f.borrado=true;else noEsta=noEsta||c.quitar;}
+    if(c.mover&&c.a){var f2=buscar(c.mover);if(f2){f2.fecha=c.a.fecha||f2.fecha;f2.hora=secHora_(c.a.hora)||f2.hora;f2.min=secMin_(f2.hora);}else noEsta=noEsta||c.mover;}
+    if(c.poner){var h=secHora_(c.poner.hora);despues.push({fecha:c.poner.fecha,tipo:c.poner.tipo,hora:h,min:secMin_(h)});}
+  });
+  // El fichaje que se quiere cambiar ya no está (otra solicitud lo cambió): no se toca nada
+  if(noEsta)return 'No se puede: ya no existe la '+secTxt_({fecha:noEsta.fecha,tipo:noEsta.tipo,hora:secHora_(noEsta.hora)})+' (puede que otra solicitud ya la haya cambiado). Mira los fichajes de nuevo.';
+  despues=despues.filter(function(f){return!f.borrado;});
+  var clave=function(p){return p[0].fecha+p[0].hora+p[0].tipo+'|'+p[1].fecha+p[1].hora+p[1].tipo;};
+  var fallosAntes=secFallos_(antes),fallosDespues=secFallos_(despues);
+  if(fallosDespues.length<=fallosAntes.length)return null;
+  var viejos={};fallosAntes.forEach(function(p){viejos[clave(p)]=1;});
+  var nuevos=fallosDespues.filter(function(p){return!viejos[clave(p)];});
+  var p=nuevos[0]||fallosDespues[0];
+  var detalle=p[0].tipo==='ENTRADA'
+    ?'la '+secTxt_(p[0])+' quedaría sin SALIDA (después viene otra ENTRADA, '+p[1].fecha.slice(8,10)+'/'+p[1].fecha.slice(5,7)+' '+p[1].hora+')'
+    :'quedarían dos SALIDAS seguidas: '+secTxt_(p[0])+' y '+secTxt_(p[1]);
+  return 'No se puede: '+detalle+'. Cada ENTRADA tiene que tener su SALIDA. Revisa qué fichaje hay que cambiar.';
+}
+// Lo que cambia una solicitud, en el formato de comprobarSecuencia
+function cambiosDeSolicitud(s){
+  var fEO=secIso_(s.fechaEntradaOrig),fEN=secIso_(s.fechaEntradaNueva)||fEO;
+  var fSO=secIso_(s.fechaSalidaOrig)||fEO,fSN=secIso_(s.fechaSalidaNueva)||fSO;
+  var hEA=secHora_(s.horaEntradaActual),hEN=secHora_(s.horaEntradaNueva);
+  var hSA=secHora_(s.horaSalidaActual),hSN=secHora_(s.horaSalidaNueva);
+  var c=[];
+  if(s.fichajeNuevo){
+    // Se guardan las dos en la fecha de la entrada; una salida de madrugada es del día siguiente
+    if(s.cambiaEntrada&&hEN)c.push({poner:{fecha:fEO,tipo:'ENTRADA',hora:hEN}});
+    if(s.cambiaSalida&&hSN)c.push({poner:{fecha:(hEN&&secMin_(hSN)<=secMin_(hEN))?secMasDias_(fEO,1):fEO,tipo:'SALIDA',hora:hSN}});
+  }else if(s.eliminarTurno){
+    if(s.cambiaEntrada&&hEA)c.push({quitar:{fecha:fEO,tipo:'ENTRADA',hora:hEA}});
+    if(s.cambiaSalida&&hSA)c.push({quitar:{fecha:fSO,tipo:'SALIDA',hora:hSA}});
+  }else{
+    if(s.cambiaEntrada&&hEA&&hEN)c.push({mover:{fecha:fEO,tipo:'ENTRADA',hora:hEA},a:{fecha:fEN,hora:hEN}});
+    if(s.cambiaSalida&&hSA&&hSN)c.push({mover:{fecha:fSO,tipo:'SALIDA',hora:hSA},a:{fecha:fSN,hora:hSN}});
+  }
+  return c;
+}
+
 async function enviarTelegram(msg) {
   try {
     await fetch('https://api.telegram.org/bot8606892963:AAFJyzL_U5d4A37HHUXvb4rgxNEpR9ZmYWA/sendMessage', {
@@ -887,7 +972,7 @@ let approvedSet=new Set();
 function saveSession(){if(session)localStorage.setItem('bys_session',JSON.stringify(session));}
 function clearSession(){localStorage.removeItem('bys_session');}
 function restoreSession(){try{var s=localStorage.getItem('bys_session');if(s)return JSON.parse(s);}catch(e){}return null;}
-function toast(msg,cls,dur){dur=dur||2800;var t=document.getElementById('toast');t.textContent=msg;t.className='toast on'+(cls?' '+cls:'');clearTimeout(t._t);t._t=setTimeout(function(){t.className='toast';},dur);}
+function toast(msg,cls,dur){dur=dur||2800;if(String(msg).length>80)dur=Math.max(dur,9000);var t=document.getElementById('toast');t.textContent=msg;t.className='toast on'+(cls?' '+cls:'');clearTimeout(t._t);t._t=setTimeout(function(){t.className='toast';},dur);}
 function setLoader(on,msg){document.getElementById('loader').classList.toggle('on',on);if(msg)document.getElementById('ltxt').textContent=msg;}
 function setStatus(cls,msg){document.getElementById('sdot').className='sdot '+cls;document.getElementById('stxt').textContent=msg;}
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
@@ -1242,6 +1327,10 @@ async function callScriptJSONP(payload) {
   try {
     // ── addFichaje ──
     if (action === 'addFichaje') {
+      if (!payload.sinComprobar) {
+        var errSecA = await comprobarSecuencia(payload.nombre, [{poner:{fecha:secIso_(payload.fecha),tipo:payload.tipo,hora:payload.hora}}]);
+        if (errSecA) return {ok:false, msg:errSecA};
+      }
       var emp = await supaGet('empleados', {'select':'id','nombre':'eq.'+payload.nombre,'limit':'1'});
       var empId = emp && emp[0] ? emp[0].id : null;
       var fecha = payload.fecha; // DD/MM/YYYY
@@ -1287,6 +1376,8 @@ async function callScriptJSONP(payload) {
     }
     // ── guardarSolicitud ──
     if (action === 'guardarSolicitud') {
+      var errSecG = await comprobarSecuencia(payload.emp, cambiosDeSolicitud(payload));
+      if (errSecG) return {ok:false, msg:errSecG};
       var id = 'SOL-' + Date.now();
       function toISOf(s) {
         if (!s) return null;
@@ -1398,6 +1489,9 @@ async function callScriptJSONP(payload) {
     }
     // ── aprobarSolicitud ──
     if (action === 'aprobarSolicitud') {
+      // Antes de aprobar: ¿quedarían ENTRADA y SALIDA bien alternadas?
+      var errSecP = await comprobarSecuencia(payload.emp, cambiosDeSolicitud(payload));
+      if (errSecP) return {ok:false, msg:errSecP};
       await supaPatch('solicitudes', 'id=eq.'+payload.id, {estado:'aprobada'});
       function toISOf3(s){if(!s)return null;var m=String(s).match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);if(m)return m[3]+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0');if(/^\d{4}-\d{2}-\d{2}/.test(s))return s.slice(0,10);return s;}
       function normH(h){if(!h||h==='—')return null;var p=String(h).trim().split(':');if(p.length<2)return null;return p[0].padStart(2,'0')+':'+p[1].padStart(2,'0')+':'+((p[2]||'00')).padStart(2,'0');}
@@ -1408,8 +1502,8 @@ async function callScriptJSONP(payload) {
       if (payload.fichajeNuevo) {
         var fParts=fEO.split('-');
         var fDisp=fParts[2]+'/'+fParts[1]+'/'+fParts[0];
-        if (payload.cambiaEntrada && hEN) await callScriptJSONP({action:'addFichaje',nombre:payload.emp,fecha:fDisp,tipo:'ENTRADA',hora:hEN});
-        if (payload.cambiaSalida  && hSN) await callScriptJSONP({action:'addFichaje',nombre:payload.emp,fecha:fDisp,tipo:'SALIDA',hora:hSN});
+        if (payload.cambiaEntrada && hEN) await callScriptJSONP({action:'addFichaje',nombre:payload.emp,fecha:fDisp,tipo:'ENTRADA',hora:hEN,sinComprobar:true});
+        if (payload.cambiaSalida  && hSN) await callScriptJSONP({action:'addFichaje',nombre:payload.emp,fecha:fDisp,tipo:'SALIDA',hora:hSN,sinComprobar:true});
       } else if (payload.eliminarTurno) {
         if (payload.cambiaEntrada && hEA) await supaDelete('fichajes','empleado_nombre=eq.'+encodeURIComponent(payload.emp)+'&fecha=eq.'+fEO+'&tipo=eq.ENTRADA&hora=gte.'+encodeURIComponent(hEA.slice(0,5))+'&hora=lte.'+encodeURIComponent(hEA.slice(0,5)+':59'));
         if (payload.cambiaSalida  && hSA) await supaDelete('fichajes','empleado_nombre=eq.'+encodeURIComponent(payload.emp)+'&fecha=eq.'+fSO+'&tipo=eq.SALIDA&hora=gte.'+encodeURIComponent(hSA.slice(0,5))+'&hora=lte.'+encodeURIComponent(hSA.slice(0,5)+':59'));
@@ -2195,13 +2289,15 @@ async function enviarNuevoFichaje(){
       rebuildApprovedSet(esolicitudes);updateEbadge();erendSolicitudes();
       setTimeout(function(){eswitch('solicitudes');},400);
     }else{
-      // Admin → inserta directamente
+      // Admin → inserta directamente (comprobando antes la entrada y la salida juntas)
+      var errSecN=await comprobarSecuencia(empNF,cambiosDeSolicitud({fichajeNuevo:true,fechaEntradaOrig:fecha,cambiaEntrada:!!horaE,horaEntradaNueva:horaE,cambiaSalida:!!horaS,horaSalidaNueva:horaS}));
+      if(errSecN)throw new Error(errSecN);
       if(horaE){
-        var r1=await callScriptJSONP({action:'addFichaje',nombre:empNF,fecha:fechaDisp,tipo:'ENTRADA',hora:horaE});
+        var r1=await callScriptJSONP({action:'addFichaje',nombre:empNF,fecha:fechaDisp,tipo:'ENTRADA',hora:horaE,sinComprobar:true});
         if(!r1||r1.ok===false)throw new Error(r1&&r1.msg?r1.msg:'Error añadiendo entrada');
       }
       if(horaS){
-        var r2=await callScriptJSONP({action:'addFichaje',nombre:empNF,fecha:fechaDisp,tipo:'SALIDA',hora:horaS});
+        var r2=await callScriptJSONP({action:'addFichaje',nombre:empNF,fecha:fechaDisp,tipo:'SALIDA',hora:horaS,sinComprobar:true});
         if(!r2||r2.ok===false)throw new Error(r2&&r2.msg?r2.msg:'Error añadiendo salida');
       }
       try{
